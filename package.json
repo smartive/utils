@@ -113,7 +113,7 @@
     "@smartive/prettier-config": "3.1.2",
     "@types/node": "26.6.12",
     "@typescript/native": "npm:typescript@7.0.2",
-    "eslint": "10.16.0",
+    "eslint": "10.17.0",
     "eslint-import-resolver-typescript": "4.4.6",
     "next": "16.5.1",
     "prettier": "3.10.2",
