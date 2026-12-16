@@ -13,9 +13,9 @@ import {
   type CacheLifeProfile,
   type CacheProfiles,
 } from './policy.js';
-import { getRegisteredClient, registerClient, type CacheDecision } from './registry.js';
+import { getRegisteredClient, registerClient, type CacheDecision, type QueryCacheStorage } from './registry.js';
 
-export type { CacheDecision };
+export type { CacheDecision, QueryCacheStorage };
 
 export type CachedDatoClientConfig = Omit<DatoClientConfig, 'revalidate'> & {
   /**
@@ -38,6 +38,11 @@ export type CachedDatoClientConfig = Omit<DatoClientConfig, 'revalidate'> & {
   tagPrefix?: string;
   /** Observability hook, called once per query with the cache decision taken. */
   onCacheDecision?: (decision: CacheDecision) => void;
+  /**
+   * Where Next stores the cached query results: `'default'` runs them in `'use cache'`,
+   * `'remote'` in `'use cache: remote'`, the platform's shared cache. See the README.
+   */
+  cacheStorage?: QueryCacheStorage;
 };
 
 type CachedQueryOptionsBase<TResult, TVariables> = {
@@ -63,23 +68,19 @@ export type CachedQueryDatoCMSFunction = <TResult = unknown, TVariables = unknow
   options: CachedQueryDatoCMSOptions<TResult, TVariables>,
 ) => Promise<TResult>;
 
-/**
- * The cached scope.
- *
- * Declared at module level, and taking only serializable arguments, because Next binds
- * variables read from enclosing *function* scopes into the cache key — see `registry.ts`.
- * Everything non-serializable (the store, the callback, `fetchFn`) is reached through the
- * registry instead.
- */
-const performCachedQuery = async <TResult, TVariables>(
+type CachedQuery = <TResult, TVariables>(
   clientId: string,
   document: TypedDocumentNode<TResult, TVariables>,
   variables: TVariables | undefined,
   cacheProfile: CacheLifeProfile | undefined,
-): Promise<TResult> => {
-  'use cache';
+) => Promise<TResult>;
 
-  const { datoConfig, store, profiles, tagPrefix, onCacheDecision } = getRegisteredClient(clientId);
+/**
+ * The body of the cached scope, shared by both directives below. It is only ever called
+ * from inside one of them, so `cacheTag`, `cacheLife` and `draftMode` apply to that scope.
+ */
+const runCachedQuery: CachedQuery = async (clientId, document, variables, cacheProfile) => {
+  const { datoConfig, cacheStorage, store, profiles, tagPrefix, onCacheDecision } = getRegisteredClient(clientId);
 
   // `draftMode().isEnabled` is the one request API readable inside a cached scope. While
   // draft mode is on Next re-executes this function per request and writes nothing to the
@@ -101,7 +102,7 @@ const performCachedQuery = async <TResult, TVariables>(
 
     const { data } = await performQuery({ document, variables, includeDrafts: true }, datoConfig);
 
-    onCacheDecision?.({ queryId, mode: 'draft', profile, cacheTagCount: 0, stored: false });
+    onCacheDecision?.({ queryId, mode: 'draft', profile, storage: cacheStorage, cacheTagCount: 0, stored: false });
 
     return data;
   }
@@ -118,9 +119,42 @@ const performCachedQuery = async <TResult, TVariables>(
 
   cacheLife(profile);
 
-  onCacheDecision?.({ queryId, mode: 'cached', profile, cacheTagCount: cacheTags.length, stored });
+  onCacheDecision?.({
+    queryId,
+    mode: 'cached',
+    profile,
+    storage: cacheStorage,
+    cacheTagCount: cacheTags.length,
+    stored,
+  });
 
   return data;
+};
+
+/*
+ * The cached scopes, one per directive: a directive is a compile-time string, so the
+ * storage cannot be a parameter.
+ *
+ * Declared at module level, and taking only serializable arguments, because Next binds
+ * variables read from enclosing *function* scopes into the cache key — see `registry.ts`.
+ * Everything non-serializable (the store, the callback, `fetchFn`) is reached through the
+ * registry instead.
+ */
+const performCachedQuery: CachedQuery = async (clientId, document, variables, cacheProfile) => {
+  'use cache';
+
+  return runCachedQuery(clientId, document, variables, cacheProfile);
+};
+
+const performRemoteCachedQuery: CachedQuery = async (clientId, document, variables, cacheProfile) => {
+  'use cache: remote';
+
+  return runCachedQuery(clientId, document, variables, cacheProfile);
+};
+
+const cachedQueries: Record<QueryCacheStorage, CachedQuery> = {
+  default: performCachedQuery,
+  remote: performRemoteCachedQuery,
 };
 
 /**
@@ -134,10 +168,12 @@ const performCachedQuery = async <TResult, TVariables>(
  * production. Naming the store is therefore a required, visible decision.
  */
 export const createCachedDatoClient = (config: CachedDatoClientConfig = {}): CachedQueryDatoCMSFunction => {
-  const { id = 'default', store, profiles, tagPrefix, onCacheDecision, ...datoConfig } = config;
+  const { id = 'default', store, profiles, tagPrefix, onCacheDecision, cacheStorage = 'default', ...datoConfig } = config;
+  const performCached = cachedQueries[cacheStorage];
 
   registerClient(id, {
     datoConfig,
+    cacheStorage,
     store,
     profiles: resolveCacheProfiles(profiles),
     tagPrefix,
@@ -163,6 +199,6 @@ export const createCachedDatoClient = (config: CachedDatoClientConfig = {}): Cac
       return data;
     }
 
-    return performCachedQuery(id, document, variables, cacheProfile);
+    return performCached(id, document, variables, cacheProfile);
   };
 };

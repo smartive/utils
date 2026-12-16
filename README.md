@@ -133,6 +133,27 @@ Override per client via `profiles`, or per query via `cacheProfile`. A per-query
 ignored when the mapping did not persist, so it can never extend the lifetime of an entry the
 webhook cannot reach.
 
+### Cache storage
+
+By default queries run in `'use cache'`, whose entries live in the memory of a single server
+instance. On a serverless platform such as Vercel that memory is not shared and rarely
+survives between requests, so it only pays off for content baked into the static shell.
+Everything rendered at request time — route handlers, dynamic segments, segment prefetches —
+then queries DatoCMS on every call.
+
+Set `cacheStorage: 'remote'` to run them in `'use cache: remote'` instead, the platform's shared
+cache:
+
+```typescript
+export const queryDatoCMS = createCachedDatoClient({ store, cacheStorage: 'remote' });
+```
+
+Tags, profiles and draft-mode handling are identical. The tradeoffs: the platform bills the
+remote cache, and every hit is a network lookup. Neither storage survives a deployment. Without a
+remote handler from the platform or `cacheHandlers.remote` in `next.config.ts`, `'remote'` falls
+back to the default handler, so on a self-hosted single server it only adds indirection: keep the
+default there. `onCacheDecision` reports the storage used as `storage`.
+
 ### Draft mode
 
 `draftMode().isEnabled` is read _inside_ the cached scope, which Next.js permits. While draft

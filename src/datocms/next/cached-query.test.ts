@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMemoryCacheTagStore } from '../../cache-tags/memory.js';
 import type { TypedDocumentNode } from '../types.js';
-import type { CacheDecision } from './registry.js';
+import type { CachedDatoClientConfig } from './cached-query.js';
+import type { CacheDecision, QueryCacheStorage } from './registry.js';
 
 const cacheTag = vi.fn();
 const cacheLife = vi.fn();
@@ -59,137 +60,150 @@ describe('createCachedDatoClient', () => {
     await expect(query({ document })).resolves.toEqual({ ok: true });
   });
 
-  describe('cached path', () => {
-    it('tags the entry with the deterministic query ID', async () => {
-      const onCacheDecision = decisionRecorder();
-      const query = createCachedDatoClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore(), onCacheDecision });
+  // The directives are no-ops under vitest, so running every case for both storages only pins
+  // that they share one body: tagging, mapping, profiles and draft handling must not drift.
+  describe.each<QueryCacheStorage>(['default', 'remote'])('%s cache storage', (cacheStorage) => {
+    const createClient = (config: CachedDatoClientConfig) => createCachedDatoClient({ ...config, cacheStorage });
 
-      await query({ document });
+    describe('cached path', () => {
+      it('tags the entry with the deterministic query ID', async () => {
+        const onCacheDecision = decisionRecorder();
+        const query = createClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore(), onCacheDecision });
 
-      const queryId = onCacheDecision.mock.calls[0]?.[0].queryId;
-      expect(queryId).toMatch(/^Layout-[0-9a-f]{16}$/);
-      expect(cacheTag).toHaveBeenCalledWith(queryId);
-    });
+        await query({ document });
 
-    it('persists the parsed cache tags against the query ID', async () => {
-      const store = createMemoryCacheTagStore();
-      const spy = vi.spyOn(store, 'storeQueryCacheTags');
-      const query = createCachedDatoClient({ fetchFn: taggedFetch('tag-a tag-b tag-a'), store });
-
-      await query({ document });
-
-      expect(spy).toHaveBeenCalledWith(expect.stringMatching(/^Layout-/), ['tag-a', 'tag-b']);
-    });
-
-    it('uses the long profile when the mapping persisted', async () => {
-      const query = createCachedDatoClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
-
-      await query({ document });
-
-      expect(cacheLife).toHaveBeenCalledWith('days');
-    });
-
-    // Without a mapping the webhook cannot reach the entry, so it must expire on its own.
-    it('falls back to the short profile when the store cannot persist', async () => {
-      const query = createCachedDatoClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore({ failing: true }) });
-
-      await query({ document });
-
-      expect(cacheLife).toHaveBeenCalledWith('minutes');
-    });
-
-    it('falls back to the short profile when no store is configured', async () => {
-      const query = createCachedDatoClient({ fetchFn: taggedFetch() });
-
-      await query({ document });
-
-      expect(cacheLife).toHaveBeenCalledWith('minutes');
-    });
-
-    it('honours a per-query profile override', async () => {
-      const query = createCachedDatoClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
-
-      await query({ document, cacheProfile: 'weeks' });
-
-      expect(cacheLife).toHaveBeenCalledWith('weeks');
-    });
-
-    it('honours per-client profile overrides', async () => {
-      const query = createCachedDatoClient({
-        fetchFn: taggedFetch(),
-        store: createMemoryCacheTagStore(),
-        profiles: { cached: 'hours' },
+        const queryId = onCacheDecision.mock.calls[0]?.[0].queryId;
+        expect(queryId).toMatch(/^Layout-[0-9a-f]{16}$/);
+        expect(cacheTag).toHaveBeenCalledWith(queryId);
       });
 
-      await query({ document });
+      it('reports the storage through onCacheDecision', async () => {
+        const onCacheDecision = decisionRecorder();
+        await createClient({ fetchFn: taggedFetch(), onCacheDecision })({ document });
 
-      expect(cacheLife).toHaveBeenCalledWith('hours');
+        expect(onCacheDecision).toHaveBeenCalledWith(expect.objectContaining({ storage: cacheStorage }));
+      });
+
+      it('persists the parsed cache tags against the query ID', async () => {
+        const store = createMemoryCacheTagStore();
+        const spy = vi.spyOn(store, 'storeQueryCacheTags');
+        const query = createClient({ fetchFn: taggedFetch('tag-a tag-b tag-a'), store });
+
+        await query({ document });
+
+        expect(spy).toHaveBeenCalledWith(expect.stringMatching(/^Layout-/), ['tag-a', 'tag-b']);
+      });
+
+      it('uses the long profile when the mapping persisted', async () => {
+        const query = createClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
+
+        await query({ document });
+
+        expect(cacheLife).toHaveBeenCalledWith('days');
+      });
+
+      // Without a mapping the webhook cannot reach the entry, so it must expire on its own.
+      it('falls back to the short profile when the store cannot persist', async () => {
+        const query = createClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore({ failing: true }) });
+
+        await query({ document });
+
+        expect(cacheLife).toHaveBeenCalledWith('minutes');
+      });
+
+      it('falls back to the short profile when no store is configured', async () => {
+        const query = createClient({ fetchFn: taggedFetch() });
+
+        await query({ document });
+
+        expect(cacheLife).toHaveBeenCalledWith('minutes');
+      });
+
+      it('honours a per-query profile override', async () => {
+        const query = createClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
+
+        await query({ document, cacheProfile: 'weeks' });
+
+        expect(cacheLife).toHaveBeenCalledWith('weeks');
+      });
+
+      it('honours per-client profile overrides', async () => {
+        const query = createClient({
+          fetchFn: taggedFetch(),
+          store: createMemoryCacheTagStore(),
+          profiles: { cached: 'hours' },
+        });
+
+        await query({ document });
+
+        expect(cacheLife).toHaveBeenCalledWith('hours');
+      });
+
+      it('caches the response that follows a retried 429', async () => {
+        const fetchFn = vi
+          .fn<typeof fetch>()
+          .mockResolvedValueOnce(
+            new Response('{}', {
+              status: 429,
+              headers: { 'Content-Type': 'application/json', 'X-RateLimit-Reset': '0' },
+            }),
+          )
+          .mockResolvedValueOnce(response({ 'x-cache-tags': 'tag-a tag-b' }));
+        const onCacheDecision = decisionRecorder();
+        const query = createClient({ fetchFn, store: createMemoryCacheTagStore(), onCacheDecision });
+
+        await expect(query({ document })).resolves.toEqual({ ok: true });
+
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+        expect(onCacheDecision).toHaveBeenCalledWith(
+          expect.objectContaining({ mode: 'cached', profile: 'days', cacheTagCount: 2, stored: true }),
+        );
+      });
+
+      it('requests cache tags from DatoCMS', async () => {
+        const fetchFn = taggedFetch();
+        await createClient({ fetchFn, store: createMemoryCacheTagStore() })({ document });
+
+        expect(requestHeaders(fetchFn).get('X-Cache-Tags')).toBe('true');
+      });
     });
 
-    it('caches the response that follows a retried 429', async () => {
-      const fetchFn = vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(
-          new Response('{}', {
-            status: 429,
-            headers: { 'Content-Type': 'application/json', 'X-RateLimit-Reset': '0' },
-          }),
-        )
-        .mockResolvedValueOnce(response({ 'x-cache-tags': 'tag-a tag-b' }));
-      const onCacheDecision = decisionRecorder();
-      const query = createCachedDatoClient({ fetchFn, store: createMemoryCacheTagStore(), onCacheDecision });
+    describe('draft mode enabled', () => {
+      beforeEach(() => {
+        draftEnabled = true;
+      });
 
-      await expect(query({ document })).resolves.toEqual({ ok: true });
+      it('uses the draft profile', async () => {
+        const query = createClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
 
-      expect(fetchFn).toHaveBeenCalledTimes(2);
-      expect(onCacheDecision).toHaveBeenCalledWith(
-        expect.objectContaining({ mode: 'cached', profile: 'days', cacheTagCount: 2, stored: true }),
-      );
-    });
+        await query({ document });
 
-    it('requests cache tags from DatoCMS', async () => {
-      const fetchFn = taggedFetch();
-      await createCachedDatoClient({ fetchFn, store: createMemoryCacheTagStore() })({ document });
+        expect(cacheLife).toHaveBeenCalledWith('seconds');
+      });
 
-      expect(requestHeaders(fetchFn).get('X-Cache-Tags')).toBe('true');
-    });
-  });
+      it('does not tag the entry, since nothing is written to the cache', async () => {
+        const query = createClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
 
-  describe('draft mode enabled', () => {
-    beforeEach(() => {
-      draftEnabled = true;
-    });
+        await query({ document });
 
-    it('uses the draft profile', async () => {
-      const query = createCachedDatoClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
+        expect(cacheTag).not.toHaveBeenCalled();
+      });
 
-      await query({ document });
+      it('requests drafts from DatoCMS', async () => {
+        const fetchFn = taggedFetch();
+        await createClient({ fetchFn, store: createMemoryCacheTagStore() })({ document });
 
-      expect(cacheLife).toHaveBeenCalledWith('seconds');
-    });
+        expect(requestHeaders(fetchFn).get('X-Include-Drafts')).toBe('true');
+      });
 
-    it('does not tag the entry, since nothing is written to the cache', async () => {
-      const query = createCachedDatoClient({ fetchFn: taggedFetch(), store: createMemoryCacheTagStore() });
+      it('stores nothing', async () => {
+        const store = createMemoryCacheTagStore();
+        const spy = vi.spyOn(store, 'storeQueryCacheTags');
 
-      await query({ document });
+        await createClient({ fetchFn: taggedFetch(), store })({ document });
 
-      expect(cacheTag).not.toHaveBeenCalled();
-    });
-
-    it('requests drafts from DatoCMS', async () => {
-      const fetchFn = taggedFetch();
-      await createCachedDatoClient({ fetchFn, store: createMemoryCacheTagStore() })({ document });
-
-      expect(requestHeaders(fetchFn).get('X-Include-Drafts')).toBe('true');
-    });
-
-    it('stores nothing', async () => {
-      const store = createMemoryCacheTagStore();
-      const spy = vi.spyOn(store, 'storeQueryCacheTags');
-
-      await createCachedDatoClient({ fetchFn: taggedFetch(), store })({ document });
-
-      expect(spy).not.toHaveBeenCalled();
+        expect(spy).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -218,6 +232,7 @@ describe('createCachedDatoClient', () => {
       await createCachedDatoClient({ fetchFn: taggedFetch(), onCacheDecision })({ document, skipCache: true });
 
       expect(onCacheDecision).toHaveBeenCalledWith(expect.objectContaining({ mode: 'bypass', stored: false }));
+      expect(onCacheDecision.mock.calls[0]?.[0]).not.toHaveProperty('storage');
     });
   });
 
