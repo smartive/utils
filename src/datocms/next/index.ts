@@ -1,6 +1,7 @@
 export {
   createCachedDatoClient,
   type CachedDatoClientConfig,
+  type CacheStorage,
   type CachedQueryDatoCMSFunction,
   type CachedQueryDatoCMSOptions,
   type CacheDecision,

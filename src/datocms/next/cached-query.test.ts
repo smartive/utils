@@ -193,6 +193,51 @@ describe('createCachedDatoClient', () => {
     });
   });
 
+  // The directives are no-ops under vitest, so this only pins that the remote scope runs the
+  // same body: tagging, mapping, profiles and draft handling must not drift between the two.
+  describe('remote cache storage', () => {
+    it('tags the entry, persists the mapping and uses the long profile', async () => {
+      const store = createMemoryCacheTagStore();
+      const spy = vi.spyOn(store, 'storeQueryCacheTags');
+      const onCacheDecision = decisionRecorder();
+      const query = createCachedDatoClient({ fetchFn: taggedFetch(), store, onCacheDecision, cacheStorage: 'remote' });
+
+      await expect(query({ document })).resolves.toEqual({ ok: true });
+
+      const queryId = onCacheDecision.mock.calls[0]?.[0].queryId;
+      expect(cacheTag).toHaveBeenCalledWith(queryId);
+      expect(spy).toHaveBeenCalledWith(queryId, ['tag-a', 'tag-b']);
+      expect(cacheLife).toHaveBeenCalledWith('days');
+    });
+
+    it('builds the same query ID as the default storage', async () => {
+      const decisions: string[] = [];
+      const record = (decision: CacheDecision) => decisions.push(decision.queryId);
+
+      await createCachedDatoClient({ id: 'local', fetchFn: taggedFetch(), onCacheDecision: record })({ document });
+      await createCachedDatoClient({
+        id: 'remote',
+        fetchFn: taggedFetch(),
+        onCacheDecision: record,
+        cacheStorage: 'remote',
+      })({ document });
+
+      expect(decisions[0]).toBe(decisions[1]);
+    });
+
+    it('does not tag or store in draft mode', async () => {
+      draftEnabled = true;
+      const store = createMemoryCacheTagStore();
+      const spy = vi.spyOn(store, 'storeQueryCacheTags');
+
+      await createCachedDatoClient({ fetchFn: taggedFetch(), store, cacheStorage: 'remote' })({ document });
+
+      expect(cacheTag).not.toHaveBeenCalled();
+      expect(spy).not.toHaveBeenCalled();
+      expect(cacheLife).toHaveBeenCalledWith('seconds');
+    });
+  });
+
   describe('bypass path', () => {
     it.each([
       ['includeDrafts', { includeDrafts: true }],
