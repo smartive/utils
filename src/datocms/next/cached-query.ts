@@ -13,9 +13,9 @@ import {
   type CacheLifeProfile,
   type CacheProfiles,
 } from './policy.js';
-import { getRegisteredClient, registerClient, type CacheDecision } from './registry.js';
+import { getRegisteredClient, registerClient, type CacheDecision, type QueryCacheStorage } from './registry.js';
 
-export type { CacheDecision };
+export type { CacheDecision, QueryCacheStorage };
 
 export type CachedDatoClientConfig = Omit<DatoClientConfig, 'revalidate'> & {
   /**
@@ -39,21 +39,11 @@ export type CachedDatoClientConfig = Omit<DatoClientConfig, 'revalidate'> & {
   /** Observability hook, called once per query with the cache decision taken. */
   onCacheDecision?: (decision: CacheDecision) => void;
   /**
-   * Where Next stores the cached query results.
-   *
-   * - `'default'` (`'use cache'`): the default handler. On serverless platforms such as
-   *   Vercel it is per instance and effectively empty at request time, so it only pays off
-   *   for content baked into the static shell.
-   * - `'remote'` (`'use cache: remote'`): the platform's shared cache. Use it when queries
-   *   also run at request time (route handlers, dynamic segments, segment prefetches), so
-   *   every instance reuses the same entries instead of querying DatoCMS again.
-   *
-   * Neither survives a deployment.
+   * Where Next stores the cached query results: `'default'` runs them in `'use cache'`,
+   * `'remote'` in `'use cache: remote'`, the platform's shared cache. See the README.
    */
-  cacheStorage?: CacheStorage;
+  cacheStorage?: QueryCacheStorage;
 };
-
-export type CacheStorage = 'default' | 'remote';
 
 type CachedQueryOptionsBase<TResult, TVariables> = {
   document: TypedDocumentNode<TResult, TVariables>;
@@ -90,7 +80,7 @@ type CachedQuery = <TResult, TVariables>(
  * from inside one of them, so `cacheTag`, `cacheLife` and `draftMode` apply to that scope.
  */
 const runCachedQuery: CachedQuery = async (clientId, document, variables, cacheProfile) => {
-  const { datoConfig, store, profiles, tagPrefix, onCacheDecision } = getRegisteredClient(clientId);
+  const { datoConfig, cacheStorage, store, profiles, tagPrefix, onCacheDecision } = getRegisteredClient(clientId);
 
   // `draftMode().isEnabled` is the one request API readable inside a cached scope. While
   // draft mode is on Next re-executes this function per request and writes nothing to the
@@ -112,7 +102,7 @@ const runCachedQuery: CachedQuery = async (clientId, document, variables, cacheP
 
     const { data } = await performQuery({ document, variables, includeDrafts: true }, datoConfig);
 
-    onCacheDecision?.({ queryId, mode: 'draft', profile, cacheTagCount: 0, stored: false });
+    onCacheDecision?.({ queryId, mode: 'draft', profile, storage: cacheStorage, cacheTagCount: 0, stored: false });
 
     return data;
   }
@@ -129,7 +119,14 @@ const runCachedQuery: CachedQuery = async (clientId, document, variables, cacheP
 
   cacheLife(profile);
 
-  onCacheDecision?.({ queryId, mode: 'cached', profile, cacheTagCount: cacheTags.length, stored });
+  onCacheDecision?.({
+    queryId,
+    mode: 'cached',
+    profile,
+    storage: cacheStorage,
+    cacheTagCount: cacheTags.length,
+    stored,
+  });
 
   return data;
 };
@@ -155,7 +152,7 @@ const performRemoteCachedQuery: CachedQuery = async (clientId, document, variabl
   return runCachedQuery(clientId, document, variables, cacheProfile);
 };
 
-const cachedQueries: Record<CacheStorage, CachedQuery> = {
+const cachedQueries: Record<QueryCacheStorage, CachedQuery> = {
   default: performCachedQuery,
   remote: performRemoteCachedQuery,
 };
@@ -176,6 +173,7 @@ export const createCachedDatoClient = (config: CachedDatoClientConfig = {}): Cac
 
   registerClient(id, {
     datoConfig,
+    cacheStorage,
     store,
     profiles: resolveCacheProfiles(profiles),
     tagPrefix,

@@ -149,8 +149,10 @@ export const queryDatoCMS = createCachedDatoClient({ store, cacheStorage: 'remot
 ```
 
 Tags, profiles and draft-mode handling are identical. The tradeoffs: the platform bills the
-remote cache, and every hit is a network lookup. Neither storage survives a deployment. On a
-self-hosted single server, keep the default.
+remote cache, and every hit is a network lookup. Neither storage survives a deployment. Without a
+remote handler from the platform or `cacheHandlers.remote` in `next.config.ts`, `'remote'` falls
+back to the default handler, so on a self-hosted single server it only adds indirection: keep the
+default there. `onCacheDecision` reports the storage used as `storage`.
 
 ### Draft mode
 
